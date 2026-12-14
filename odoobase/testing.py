@@ -94,7 +94,7 @@ class FakeSchema:
         models: Mapping[str, type[object]],
         *,
         odoo_version: str | None = None,
-    ) -> FakeSchema:
+    ) -> "FakeSchema":
         """Use extended native TypedDicts as the field-name contract, including inheritance."""
         for model, row_type in models.items():
             if not is_typeddict(row_type):
@@ -106,7 +106,7 @@ class FakeSchema:
             },
         )
 
-    def extend(self, overrides: FakeSchema) -> FakeSchema:
+    def extend(self, overrides: "FakeSchema") -> "FakeSchema":
         """Overlay model fields, union field names/cascades, and retain other models."""
         if (
             self.odoo_version is not None

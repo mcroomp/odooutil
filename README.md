@@ -13,8 +13,10 @@ Importing the packages does not open a connection.
 
 ## Development
 
-Use [uv](https://docs.astral.sh/uv/) to install and run Python 3.14.10,
-pinned in [.python-version](.python-version):
+Python 3.12.3 and newer are supported; CI tests Python 3.12.3, 3.13 and 3.14.
+Ruff and Pyright target Python 3.12. Use [uv](https://docs.astral.sh/uv/) to
+install and run the development interpreter, Python 3.14.10, pinned in
+[.python-version](.python-version):
 
 ```bash
 uv python install
@@ -27,9 +29,12 @@ uv run --locked --group dev pytest
 uv build
 ```
 
-uv manages `.venv` and `uv.lock`. CI installs the pinned Python version with
-`actions/setup-python`, then uses uv to run the same checks and build the
-distribution. Tests use synthetic inputs and mocked RPC, not a live Odoo instance.
+uv manages `.venv` and `uv.lock`. CI installs Python with `actions/setup-python`,
+then uses uv to run the same checks and build the distribution. Tests set
+`UV_PYTHON` to select each matrix version instead of the development pin.
+For example, `UV_PYTHON=3.12.3 uv run --locked --group dev pytest` tests the
+minimum version after `uv python install 3.12.3`.
+Tests use synthetic inputs and mocked RPC, not a live Odoo instance.
 CI actions are pinned to full commit SHAs, with updates handled by Dependabot.
 
 Import Linter enforces the one-way dependency `odooutil -> odoobase`, including
