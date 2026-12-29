@@ -3,13 +3,14 @@ import json
 import xmlrpc.client
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_type_hints
 from urllib.request import Request
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from odoobase import get_odoo_models, record_dict, record_list, search_read, transport
+from odoobase.models import for_version
 from odoobase.models.v19_4 import MODELS, RawPartner
 from odoobase.relations import (
     optional_record,
@@ -23,6 +24,27 @@ from tests.helpers import ScriptedRpc
 
 class ExtendedPartner(RawPartner, total=False):
     x_reference: str
+
+
+@pytest.mark.parametrize(
+    ("version", "asset_field", "removed_field"),
+    [("19.4", "asset_id", "asset_variant_id"), ("20.0", "asset_variant_id", "asset_id")],
+)
+def test_versioned_move_contract_preserves_native_asset_identity(
+    version: str, asset_field: str, removed_field: str
+) -> None:
+    schema = for_version(version).MODELS["account.move"]
+    assert asset_field in get_type_hints(schema)
+    assert removed_field not in get_type_hints(schema)
+    adapter = TypeAdapter(schema)
+    row = {"id": 1, asset_field: [7, "Synthetic asset reference"], "extra": False}
+    assert adapter.validate_python(row) == row
+    assert adapter.validate_python({"id": 1, asset_field: False}) == {
+        "id": 1,
+        asset_field: False,
+    }
+    with pytest.raises(ValidationError):
+        adapter.validate_python({**row, asset_field: {"id": 7}})
 
 
 def test_extended_native_contract_validates_without_dropping_extra_columns() -> None:

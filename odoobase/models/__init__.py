@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Protocol
 
-from . import v19_4
+from . import v19_4, v20_0
 
 
 class ModelSet(Protocol):
@@ -17,7 +17,9 @@ class ModelSet(Protocol):
     def MODELS(self) -> Mapping[str, type[object]]: ...
 
 
-_MODEL_SETS: Mapping[str, ModelSet] = MappingProxyType({v19_4.ODOO_VERSION: v19_4})
+_MODEL_SETS: Mapping[str, ModelSet] = MappingProxyType(
+    {v19_4.ODOO_VERSION: v19_4, v20_0.ODOO_VERSION: v20_0}
+)
 SUPPORTED_VERSIONS = tuple(_MODEL_SETS)
 
 
