@@ -4,8 +4,11 @@ Typed live Odoo infrastructure, independent of applications and local caches.
 Requires Python 3.14.10+ and Pydantic 2. Development uses uv and pins Python 3.14.10.
 
 - `odoobase`: connection factory, RPC protocols and dynamic record validation.
-- `odoobase.models.v19_4`: Odoo 19.4 accounting, partner, analytic, product,
-  attachment and budget TypedDicts with standard fields only.
+- `odoobase.models.v20_0`: canonical Odoo 20.0 accounting, partner, analytic,
+  product, attachment and budget TypedDicts with standard fields only.
+  Journal entries use `asset_variant_id` (`account.asset.variant`).
+- `odoobase.models.v19_4`: reuses unchanged Odoo 20.0 projections with a
+  separate journal-entry contract retaining the older `asset_id` relation.
 - `odoobase.relations`: strict Many2one parsing and reference-integrity checks.
 - `odoobase.rpc`: typed RPC client and common operational validation helpers.
 - `odoobase.testing`: stateful, schema-configurable fake RPC transport.
@@ -43,9 +46,9 @@ belong downstream. Decorated contracts preserve extra columns under strict
 Pydantic validation, including custom and dynamic analytic-plan columns.
 Types are not normalized business models or automatic ORM field proxies.
 Different Odoo versions can have different native contracts. Import the explicit
-version module in applications; future model sets will live alongside `v19_4`,
-not change its classes. The `odoobase.models` namespace has no unversioned model
-exports. Only 19.4 is provided currently.
+version module in applications. Odoo 20.0 owns the full contracts; the 19.4
+module contains only its exceptions and reexports unchanged 20.0 projections.
+The `odoobase.models` namespace has no unversioned model exports.
 
 For version-matrix tests, use an explicit selector as the local `models` alias:
 
@@ -63,7 +66,7 @@ def server(request: pytest.FixtureRequest) -> FakeOdooTransport:
     return FakeOdooTransport(schema=schema)
 ```
 
-`for_version("19.4")` selects the same model inventory explicitly. Unsupported
+`for_version("19.4")` or `for_version("20.0")` selects that inventory explicitly. Unsupported
 versions raise rather than falling back; no global alias or environment state is
 changed. Each version module exposes a read-only `MODELS` inventory keyed by
 native Odoo model name. Tests can pass a subset or overlay matching,
