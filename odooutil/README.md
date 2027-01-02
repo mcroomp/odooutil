@@ -70,8 +70,9 @@ Supported commands:
 | Manual fields | `field-create`, `field-read`, `field-update`, `field-delete` |
 | Inherited views and manual-model form/list/kanban views | `view-create`, `view-read`, `view-update`, `view-delete` |
 | Contextual server-action definitions | `action-create`, `action-read` |
-| New scalar/Many2one/JSON records | `record-create` |
+| New scalar/Many2one/JSON records | `record-create`, `record-create-batch` |
 | Existing scalar/Many2one/JSON record values | `record-set`, `record-set-batch` |
+| Guarded deletion of manual-model records | `record-delete` |
 | Private attachments on existing records | `attachment-upload` |
 
 Schema specs use native Odoo names. Manual model/field names require `x_`.
@@ -294,6 +295,15 @@ The journal records the returned ID and readback verifies the supplied values.
 Creation is not an upsert and does not deduplicate records: after an uncertain
 outcome, inspect the journal and live state instead of retrying.
 
+`record-create-batch MODEL --spec FILE` accepts `{"values": [...]}` with
+1-1000 objects using the same field names. Every row and its native references
+are validated with the same field, target, automation and journal safeguards.
+One create transaction returns unique native IDs in input order; readback
+verifies every row against its returned ID. Quiet-mode chatter audits cover all
+created IDs. Partial/duplicate ID responses and mismatched readback require
+review, never automatic retry or deletion. Separate create/delete operations
+are not one transaction.
+
 `record-set MODEL ID` updates one record. `record-set-batch MODEL ID...` assigns
 identical values to 1-1000 unique positive IDs with one write. Writable scalar
 fields, Many2one IDs and JSON objects are supported for both creation and updates;
@@ -301,6 +311,31 @@ binary, x2many, readonly,
 non-stored, related and system/chatter fields are refused. Dates use YYYY-MM-DD;
 datetimes use YYYY-MM-DD HH:MM:SS in UTC. Use native `false`, not null, to clear
 optional values. `--lang CODE` selects an installed language for record mutations.
+
+#### Record deletion
+
+`record-delete MODEL ID... --spec FILE` previews deletion of 1-1000 records on
+an existing manual `x_` model only. Supply ordered native IDs and an `expected`
+list of record snapshots, each containing its `id`, nonempty native `write_date`
+and any other values to guard. For example:
+
+```json
+{"expected": [{"id": 41, "write_date": "2025-01-02 03:04:05", "name": "Example A"}]}
+```
+
+Applying requires `--allow-data-loss`, the matching `--confirm-db` and a new
+private `--journal`. Accessible field values are captured for recovery before
+one `unlink` transaction. Preview and pre-write rechecks refuse incoming
+Many2one/Many2many, stored Reference and Many2oneReference links, external IDs,
+attachments and linked mail resources. Unknown/inaccessible dependencies and
+audit-limit failures propagate; they are not treated as absent.
+Inactive records are included. Quiet-mode automation checks still apply.
+
+Readback verifies that every requested ID is absent. Concurrent changes remain
+possible between checks and the mutation; native constraints and custom hooks
+still apply. There is no automatic restoration or retry. Inspect the private
+journal and live state after any uncertain outcome. Recreated records receive
+new IDs; callers must preserve their own source-to-new-ID mapping.
 
 #### Primary attachment
 
