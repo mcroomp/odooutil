@@ -70,7 +70,7 @@ Supported commands:
 | Manual fields | `field-create`, `field-read`, `field-update`, `field-delete` |
 | Inherited views and manual-model form/list/kanban views | `view-create`, `view-read`, `view-update`, `view-delete` |
 | Contextual server-action definitions | `action-create`, `action-read` |
-| New scalar/Many2one/JSON records | `record-create` |
+| New scalar/Many2one/JSON records | `record-create`, `record-create-batch` |
 | Existing scalar/Many2one/JSON record values | `record-set`, `record-set-batch` |
 | Guarded deletion of manual-model records | `record-delete` |
 | Private attachments on existing records | `attachment-upload` |
@@ -294,6 +294,15 @@ Odoo's server defaults; required fields without defaults must be supplied.
 The journal records the returned ID and readback verifies the supplied values.
 Creation is not an upsert and does not deduplicate records: after an uncertain
 outcome, inspect the journal and live state instead of retrying.
+
+`record-create-batch MODEL --spec FILE` accepts `{"values": [...]}` with
+1-1000 objects using the same field names. Every row and its native references
+are validated with the same field, target, automation and journal safeguards.
+One create transaction returns unique native IDs in input order; readback
+verifies every row against its returned ID. Quiet-mode chatter audits cover all
+created IDs. Partial/duplicate ID responses and mismatched readback require
+review, never automatic retry or deletion. Separate create/delete operations
+are not one transaction.
 
 `record-set MODEL ID` updates one record. `record-set-batch MODEL ID...` assigns
 identical values to 1-1000 unique positive IDs with one write. Writable scalar

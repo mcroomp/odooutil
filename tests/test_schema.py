@@ -202,6 +202,112 @@ def test_record_deletion_requires_explicit_write_date_snapshot(tmp_path: Path) -
     rpc.assert_complete()
 
 
+def batch_create_values() -> list[RpcRecord]:
+    return [
+        {"name": "Example A", "parent_id": 7, "comment": False},
+        {"name": "Example B", "parent_id": 8, "comment": "Description"},
+    ]
+
+
+def queue_batch_create_preview(
+    rpc: ScriptedRpc, *, missing_reference: bool = False, stop_after_first: bool = False
+) -> None:
+    rpc.queue(
+        "x_example",
+        "fields_get",
+        {
+            "name": {"type": "char", "required": True},
+            "parent_id": {"type": "many2one", "relation": "res.partner"},
+            "comment": {"type": "text"},
+            "write_date": {"type": "datetime"},
+        },
+    )
+    rpc.queue("res.partner", "search_read", [{"id": 7}])
+    rpc.queue("ir.module.module", "search_read", [])
+    if not stop_after_first:
+        rpc.queue(
+            "res.partner",
+            "search_read",
+            [{"id": 7}] if missing_reference else [{"id": 7}, {"id": 8}],
+        )
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_batch_creation_validates_every_row_and_verifies_native_ids(
+    tmp_path: Path, apply: bool
+) -> None:
+    rpc = ScriptedRpc()
+    values = batch_create_values()
+    queue_batch_create_preview(rpc)
+    args = arguments(tmp_path, apply=apply)
+    args.command, args.model = "record-create-batch", "x_example"
+    client = schema.SchemaClient(*rpc.connection())
+    plan = schema.build_plan(client, args, {"values": values})
+    assert not rpc.mutations
+    if apply:
+        queue_batch_create_preview(rpc)
+        rpc.queue("x_example", "create", [41, 42])
+        rpc.queue(
+            "x_example",
+            "search_read",
+            [
+                {**row, "id": identifier, "parent_id": [row["parent_id"], "Duplicate label"]}
+                for row, identifier in zip(values, [41, 42], strict=True)
+            ],
+        )
+        journal = schema.apply_plan(client, args, plan)
+        assert journal["status"] == "verified"
+        assert journal["result"] == [41, 42]
+        assert len(rpc.mutations) == 1
+        assert rpc.mutations[0].args == [values]
+    rpc.assert_complete()
+
+
+def test_batch_creation_rejects_missing_references_outside_first_row(tmp_path: Path) -> None:
+    rpc = ScriptedRpc()
+    queue_batch_create_preview(rpc, missing_reference=True)
+    args = arguments(tmp_path)
+    args.command, args.model = "record-create-batch", "x_example"
+    with pytest.raises(ValueError, match="batch references"):
+        schema.build_plan(
+            schema.SchemaClient(*rpc.connection()), args, {"values": batch_create_values()}
+        )
+    assert not rpc.mutations
+    rpc.assert_complete()
+
+
+def test_batch_creation_checks_required_values_outside_first_row(tmp_path: Path) -> None:
+    rpc = ScriptedRpc()
+    queue_batch_create_preview(rpc, stop_after_first=True)
+    args = arguments(tmp_path)
+    args.command, args.model = "record-create-batch", "x_example"
+    values = batch_create_values()
+    values[1]["name"] = False
+    with pytest.raises(ValueError, match="required field"):
+        schema.build_plan(schema.SchemaClient(*rpc.connection()), args, {"values": values})
+    assert not rpc.mutations
+    rpc.assert_complete()
+
+
+@pytest.mark.parametrize("response", [[41], [41, 41]])
+def test_batch_creation_uncertain_ids_never_retry_or_delete(
+    tmp_path: Path, response: list[int]
+) -> None:
+    rpc = ScriptedRpc()
+    queue_batch_create_preview(rpc)
+    queue_batch_create_preview(rpc)
+    rpc.queue("x_example", "create", response)
+    args = arguments(tmp_path)
+    args.command, args.model = "record-create-batch", "x_example"
+    client = schema.SchemaClient(*rpc.connection())
+    plan = schema.build_plan(client, args, {"values": batch_create_values()})
+    with pytest.raises(ValueError, match="batch create IDs"):
+        schema.apply_plan(client, args, plan)
+    assert len(rpc.mutations) == 1
+    assert json.loads((tmp_path / "journal.json").read_text())["status"] == "requires_review"
+    rpc.assert_complete()
+
+
 def test_preview_is_read_only() -> None:
     rpc = ScriptedRpc()
     queue_field_preview(rpc)
