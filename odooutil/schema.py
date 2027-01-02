@@ -1433,9 +1433,16 @@ def build_plan(client: SchemaClient, args: SchemaArgs, spec: RpcRecord | None) -
                 [
                     ["arch_db", "ilike", args.name],
                 ],
-                ["id", "name", "model", "active"],
+                ["id", "name", "model", "active", "arch_db"],
                 limit=1001,
             )
+            require(len(references) <= 1000, "View dependency check exceeds 1000 views")
+            relations: dict[tuple[str, str], str] = {}
+            references = [
+                {key: value for key, value in view.items() if key != "arch_db"}
+                for view in references
+                if view_references_field(client, view, args.model, args.name, relations)
+            ]
             require(not references, f"Remove references from views first: {references}")
         else:
             children = client.search(
@@ -1450,6 +1457,57 @@ def build_plan(client: SchemaClient, args: SchemaArgs, spec: RpcRecord | None) -
         "values": values,
         "requested": spec,
     }
+
+
+def view_references_field(
+    client: SchemaClient,
+    view: RpcRecord,
+    model: str,
+    name: str,
+    relations: dict[tuple[str, str], str],
+) -> bool:
+    token = re.compile(rf"(?<![a-zA-Z0-9_]){re.escape(name)}(?![a-zA-Z0-9_])")
+    root = ElementTree.fromstring(text(view["arch_db"], "View architecture must be available"))
+
+    def visit(node: ElementTree.Element, current_model: str) -> bool:
+        if any(
+            token.search(value)
+            for key, value in node.attrib.items()
+            if key != "name" or node.tag != "field"
+        ):
+            return True
+        if token.search(node.text or "") or token.search(node.tail or ""):
+            return True
+        if node.tag == "field":
+            field_name = node.get("name", "")
+            if field_name == name and current_model == model:
+                return True
+            if node.find(".//field") is not None:
+                key = (current_model, field_name)
+                if key not in relations:
+                    fields = object_dict(
+                        client.call(
+                            current_model,
+                            "fields_get",
+                            [[field_name]],
+                            attributes=["type", "relation"],
+                        )
+                    )
+                    require(field_name in fields, f"Unknown nested view field: {key}")
+                    definition = object_dict(fields[field_name])
+                    require(
+                        definition.get("type") in ("many2one", "one2many", "many2many"),
+                        f"Nested view field must be relational: {key}",
+                    )
+                    relation = text(
+                        definition.get("relation"), f"Missing nested view relation: {key}"
+                    )
+                    require(bool(relation), f"Missing nested view relation: {key}")
+                    relations[key] = relation
+                current_model = relations[key]
+        return any(visit(child, current_model) for child in node)
+
+    return visit(root, text(view["model"], "View model must be available"))
 
 
 def verify(
