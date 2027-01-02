@@ -87,6 +87,7 @@ class RecordDeletePlan(TypedDict):
     values: RpcRecord
     requested: RpcRecord
     columns: list[str]
+    fields: dict[str, RpcRecord]
     context: RpcRecord
     side_effect_warning: str
 
@@ -1347,6 +1348,7 @@ def record_delete_plan(
         "values": {},
         "requested": spec,
         "columns": columns,
+        "fields": fields,
         "context": mutation_context(client, args),
         "side_effect_warning": MUTATION_WARNING,
     }
