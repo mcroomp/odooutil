@@ -43,6 +43,7 @@ def queue_deletion_preview(
     resource: bool = False,
     stale: bool = False,
     stop_after_records: bool = False,
+    schema_changed: bool = False,
 ) -> None:
     rpc.queue("ir.model", "search_read", [{"id": 3, "state": "manual"}])
     rpc.queue(
@@ -50,7 +51,7 @@ def queue_deletion_preview(
         "fields_get",
         {
             "id": {"type": "integer"},
-            "name": {"type": "char"},
+            "name": {"type": "char", "required": schema_changed},
             "active": {"type": "boolean"},
             "write_date": {"type": "datetime"},
         },
@@ -139,6 +140,21 @@ def test_record_deletion_rechecks_write_dates_before_unlink(tmp_path: Path) -> N
     client = schema.SchemaClient(*rpc.connection())
     plan = schema.build_plan(client, args, {"expected": rows})
     with pytest.raises(ValueError, match="Expected current value mismatch"):
+        schema.apply_plan(client, args, plan)
+    assert not rpc.mutations
+    assert json.loads((tmp_path / "journal.json").read_text())["status"] == "requires_review"
+    rpc.assert_complete()
+
+
+def test_record_deletion_rechecks_field_schema_before_unlink(tmp_path: Path) -> None:
+    rpc = ScriptedRpc()
+    rows = deletion_rows()
+    queue_deletion_preview(rpc, rows)
+    queue_deletion_preview(rpc, rows, schema_changed=True)
+    args = deletion_arguments(tmp_path, rows)
+    client = schema.SchemaClient(*rpc.connection())
+    plan = schema.build_plan(client, args, {"expected": rows})
+    with pytest.raises(ValueError, match="changed since preview"):
         schema.apply_plan(client, args, plan)
     assert not rpc.mutations
     assert json.loads((tmp_path / "journal.json").read_text())["status"] == "requires_review"
