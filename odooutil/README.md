@@ -82,9 +82,10 @@ Inherited-view specs use `inherit_id` and `arch_db`; primary views are limited
 to manual models. Module-owned views and built-in fields remain protected.
 Field type/relation migrations and removing selection values are refused.
 Deletion requires `--allow-data-loss` and passes dependency checks first.
-Field deletion conservatively checks view references across all models, including
-embedded child views and inactive views. Potential unrelated references must be
-reviewed rather than silently ignored.
+Field deletion checks view references across all models, including embedded child
+views and inactive views. Embedded field scopes are resolved through native
+relation metadata, so same-named fields on unrelated models do not block deletion.
+Unresolved expressions or missing relation metadata remain explicit blockers.
 For manual `x_` models only, view update/delete may explicitly use
 `--allow-unregistered-view-namespace` when custom external IDs use a namespace
 that has no record in `ir.module.module`. Every namespace is checked during

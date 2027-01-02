@@ -1722,6 +1722,84 @@ def test_field_delete_checks_embedded_views_on_other_models() -> None:
                 "model": "x_parent",
                 "name": "parent.form",
                 "active": False,
+                "arch_db": '<form><field name="x_partner_id"><form><field name="x_reference"/></form></field></form>',
+            }
+        ],
+    )
+    rpc.queue(
+        "x_parent",
+        "fields_get",
+        {
+            "x_partner_id": {"type": "many2one", "relation": "res.partner"},
+        },
+    )
+    args = schema.SchemaArgs()
+    args.command, args.model, args.name = "field-delete", "res.partner", "x_reference"
+    with pytest.raises(ValueError, match="references from views"):
+        schema.build_plan(schema.SchemaClient(*rpc.connection()), args, None)
+    assert ["model", "=", "res.partner"] not in schema.object_list(rpc.calls[-1].args[0])
+    assert not rpc.mutations
+    rpc.assert_complete()
+
+
+@pytest.mark.parametrize("related_model", ["res.partner", "x_other"])
+def test_field_delete_resolves_same_named_fields_by_native_relation(related_model: str) -> None:
+    rpc = ScriptedRpc()
+    queue_field_preview(rpc, existing=True)
+    rpc.queue("ir.model.fields", "search_read", [])
+    rpc.queue(
+        "ir.ui.view",
+        "search_read",
+        [
+            {
+                "id": 12,
+                "model": "x_parent",
+                "name": "parent.form",
+                "active": True,
+                "arch_db": '<form><field name="x_items"><list><field name="x_reference"/></list></field></form>',
+            }
+        ],
+    )
+    rpc.queue(
+        "x_parent",
+        "fields_get",
+        {
+            "x_items": {"type": "one2many", "relation": related_model},
+        },
+    )
+    args = schema.SchemaArgs()
+    args.command, args.model, args.name = "field-delete", "res.partner", "x_reference"
+    if related_model == "res.partner":
+        with pytest.raises(ValueError, match="references from views"):
+            schema.build_plan(schema.SchemaClient(*rpc.connection()), args, None)
+    else:
+        plan = schema.build_plan(schema.SchemaClient(*rpc.connection()), args, None)
+        assert plan["action"] == "delete"
+    assert not rpc.mutations
+    rpc.assert_complete()
+
+
+@pytest.mark.parametrize(
+    "arch",
+    [
+        '<data><xpath expr="//field[@name=\'x_reference\']" position="replace"/></data>',
+        '<form><field name="x_name" invisible="x_reference == 0"/></form>',
+    ],
+)
+def test_field_delete_keeps_ambiguous_view_expressions_blocked(arch: str) -> None:
+    rpc = ScriptedRpc()
+    queue_field_preview(rpc, existing=True)
+    rpc.queue("ir.model.fields", "search_read", [])
+    rpc.queue(
+        "ir.ui.view",
+        "search_read",
+        [
+            {
+                "id": 12,
+                "model": "x_other",
+                "name": "other.form",
+                "active": False,
+                "arch_db": arch,
             }
         ],
     )
@@ -1729,7 +1807,6 @@ def test_field_delete_checks_embedded_views_on_other_models() -> None:
     args.command, args.model, args.name = "field-delete", "res.partner", "x_reference"
     with pytest.raises(ValueError, match="references from views"):
         schema.build_plan(schema.SchemaClient(*rpc.connection()), args, None)
-    assert ["model", "=", "res.partner"] not in schema.object_list(rpc.calls[-1].args[0])
     assert not rpc.mutations
     rpc.assert_complete()
 
