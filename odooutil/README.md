@@ -68,7 +68,7 @@ Supported commands:
 | --- | --- |
 | Manual models with explicit group ACLs | `model-create`, `model-read`, `model-enable-chatter` |
 | Manual fields | `field-create`, `field-read`, `field-update`, `field-delete` |
-| Inherited views and manual-model form/list views | `view-create`, `view-read`, `view-update`, `view-delete` |
+| Inherited views and manual-model form/list/kanban views | `view-create`, `view-read`, `view-update`, `view-delete` |
 | Contextual server-action definitions | `action-create`, `action-read` |
 | New scalar/Many2one/JSON records | `record-create` |
 | Existing scalar/Many2one/JSON record values | `record-set`, `record-set-batch` |
@@ -82,6 +82,14 @@ Inherited-view specs use `inherit_id` and `arch_db`; primary views are limited
 to manual models. Module-owned views and built-in fields remain protected.
 Field type/relation migrations and removing selection values are refused.
 Deletion requires `--allow-data-loss` and passes dependency checks first.
+Field deletion conservatively checks view references across all models, including
+embedded child views and inactive views. Potential unrelated references must be
+reviewed rather than silently ignored.
+For manual `x_` models only, view update/delete may explicitly use
+`--allow-unregistered-view-namespace` when custom external IDs use a namespace
+that has no record in `ir.module.module`. Every namespace is checked during
+preview and pre-write revalidation; any registered module, even uninstalled,
+remains protected. This does not remove or rewrite external IDs.
 Action creation checks code syntax and group access but never executes the action.
 
 ### One2many fields

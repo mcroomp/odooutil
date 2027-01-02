@@ -33,6 +33,7 @@ class SchemaArgs(argparse.Namespace):
     confirm_db: str | None = None
     journal: Path | None = None
     allow_data_loss: bool = False
+    allow_unregistered_view_namespace: bool = False
     record_id: int = 0
     record_ids: list[int]
     chatter: str = "quiet"
@@ -647,7 +648,9 @@ def view_values(
             "Primary views are supported only on manual x_ models",
         )
         kind = spec.get("type", before.get("type") if before else None)
-        require(kind in ("form", "list"), "Primary view type must be form or list")
+        require(
+            kind in ("form", "list", "kanban"), "Primary view type must be form, list or kanban"
+        )
         if before:
             require(
                 before["mode"] == "primary" and kind == before["type"],
@@ -1314,7 +1317,7 @@ def build_plan(client: SchemaClient, args: SchemaArgs, spec: RpcRecord | None) -
                 and owner["state"] == "manual"
                 and not before["inherit_id"]
                 and before["mode"] == "primary"
-                and before["type"] in ("form", "list")
+                and before["type"] in ("form", "list", "kanban")
             ),
             "Only inherited extension views or manual-model primary views may be changed",
         )
@@ -1328,10 +1331,24 @@ def build_plan(client: SchemaClient, args: SchemaArgs, spec: RpcRecord | None) -
                 ],
                 ["module", "name"],
             )
-            require(
-                not module_ids,
-                f"Do not modify module-owned views; create your own inherited view: {module_ids}",
-            )
+            if module_ids:
+                require(
+                    args.allow_unregistered_view_namespace
+                    and args.model.startswith("x_")
+                    and owner["state"] == "manual",
+                    f"Do not modify module-owned views; create your own inherited view: {module_ids}",
+                )
+                namespaces = sorted({text(row["module"]) for row in module_ids})
+                registered = client.search(
+                    "ir.module.module",
+                    [["name", "in", namespaces]],
+                    ["name", "state"],
+                    limit=1001,
+                )
+                require(
+                    not registered,
+                    f"Do not modify views owned by registered modules: {registered}",
+                )
     require(
         (before is None) == (action == "create"),
         f"{kind} {'already exists' if action == 'create' else 'does not exist'}: {args.name}",
@@ -1414,10 +1431,9 @@ def build_plan(client: SchemaClient, args: SchemaArgs, spec: RpcRecord | None) -
             references = client.search(
                 "ir.ui.view",
                 [
-                    ["model", "=", args.model],
                     ["arch_db", "ilike", args.name],
                 ],
-                ["id", "name", "active"],
+                ["id", "name", "model", "active"],
                 limit=1001,
             )
             require(not references, f"Remove references from views first: {references}")
@@ -1753,6 +1769,12 @@ def parse_args(argv: Sequence[str] | None = None) -> SchemaArgs:
                     "--allow-data-loss",
                     action="store_true",
                     help="Acknowledge irreversible field-data/view deletion",
+                )
+            if kind == "view" and action in ("update", "delete"):
+                command.add_argument(
+                    "--allow-unregistered-view-namespace",
+                    action="store_true",
+                    help="Allow manual x_ model views only when no owning namespace is a registered module",
                 )
     chatter = commands.add_parser(
         "model-enable-chatter",
