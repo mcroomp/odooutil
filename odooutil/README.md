@@ -329,6 +329,7 @@ one `unlink` transaction. Preview and pre-write rechecks refuse incoming
 Many2one/Many2many, stored Reference and Many2oneReference links, external IDs,
 attachments and linked mail resources. Unknown/inaccessible dependencies and
 audit-limit failures propagate; they are not treated as absent.
+Field definitions are captured and rechecked to reject schema drift.
 Inactive records are included. Quiet-mode automation checks still apply.
 
 Readback verifies that every requested ID is absent. Concurrent changes remain
