@@ -1621,6 +1621,119 @@ def test_batch_record_ids_are_isolated_between_argument_instances() -> None:
     assert second.record_ids == []
 
 
+def manual_kanban() -> RpcRecord:
+    return {
+        "id": 12,
+        "name": "example.kanban",
+        "model": "x_example",
+        "inherit_id": False,
+        "mode": "primary",
+        "type": "kanban",
+        "arch_db": '<kanban><templates><t t-name="card"><field name="x_old"/></t></templates></kanban>',
+        "active": True,
+        "priority": 16,
+    }
+
+
+def queue_manual_view(
+    rpc: ScriptedRpc,
+    *,
+    registered: str | None = None,
+    opt_in: bool = True,
+    before: RpcRecord | None = None,
+) -> None:
+    rpc.queue("ir.model", "search_read", [{"id": 1, "model": "x_example", "state": "manual"}])
+    rpc.queue("ir.ui.view", "search_read", [before or manual_kanban()])
+    rpc.queue("ir.model.data", "search_read", [{"module": "custom_export", "name": "example_view"}])
+    if opt_in:
+        rpc.queue(
+            "ir.module.module",
+            "search_read",
+            [] if registered is None else [{"name": "custom_export", "state": registered}],
+        )
+    if opt_in and registered is None:
+        rpc.queue("ir.model", "search_read", [{"id": 1, "state": "manual"}])
+
+
+@pytest.mark.parametrize("registered", [None, "installed", "uninstalled"])
+@pytest.mark.parametrize("opt_in", [False, True])
+def test_unregistered_manual_view_namespace_requires_opt_in_and_no_module(
+    registered: str | None,
+    opt_in: bool,
+) -> None:
+    rpc = ScriptedRpc()
+    queue_manual_view(rpc, registered=registered, opt_in=opt_in)
+    args = schema.SchemaArgs()
+    args.command, args.model, args.name = "view-update", "x_example", "example.kanban"
+    args.allow_unregistered_view_namespace = opt_in
+    spec: RpcRecord = {
+        "arch_db": '<kanban><templates><t t-name="card"><field name="x_new"/></t></templates></kanban>'
+    }
+    if opt_in and registered is None:
+        plan = schema.build_plan(schema.SchemaClient(*rpc.connection()), args, spec)
+        assert plan["action"] == "update"
+        assert plan["values"]["arch_db"] == spec["arch_db"]
+    else:
+        with pytest.raises(ValueError, match=r"module-owned|registered modules"):
+            schema.build_plan(schema.SchemaClient(*rpc.connection()), args, spec)
+    assert not rpc.mutations
+    rpc.assert_complete()
+
+
+@pytest.mark.parametrize("registered_at_apply", [False, True])
+def test_manual_kanban_update_rechecks_namespace_and_verifies(
+    tmp_path: Path,
+    registered_at_apply: bool,
+) -> None:
+    rpc = ScriptedRpc()
+    args = arguments(tmp_path, apply=True)
+    args.command, args.model, args.name = "view-update", "x_example", "example.kanban"
+    args.allow_unregistered_view_namespace = True
+    spec: RpcRecord = {
+        "arch_db": '<kanban><templates><t t-name="card"><field name="x_new"/></t></templates></kanban>'
+    }
+    queue_manual_view(rpc)
+    plan = schema.build_plan(schema.SchemaClient(*rpc.connection()), args, spec)
+    queue_manual_view(rpc, registered="installed" if registered_at_apply else None)
+    if registered_at_apply:
+        with pytest.raises(ValueError, match="registered modules"):
+            schema.apply_plan(schema.SchemaClient(*rpc.connection()), args, plan)
+        assert not rpc.mutations
+        assert json.loads((tmp_path / "journal.json").read_text())["status"] == "requires_review"
+    else:
+        rpc.queue("ir.ui.view", "write", True)
+        rpc.queue("ir.ui.view", "search_read", [{**manual_kanban(), **spec}])
+        journal = schema.apply_plan(schema.SchemaClient(*rpc.connection()), args, plan)
+        assert journal["status"] == "verified"
+        assert [call.method for call in rpc.mutations] == ["write"]
+    rpc.assert_complete()
+
+
+def test_field_delete_checks_embedded_views_on_other_models() -> None:
+    rpc = ScriptedRpc()
+    queue_field_preview(rpc, existing=True)
+    rpc.queue("ir.model.fields", "search_read", [])
+    rpc.queue(
+        "ir.ui.view",
+        "search_read",
+        [
+            {
+                "id": 12,
+                "model": "x_parent",
+                "name": "parent.form",
+                "active": False,
+            }
+        ],
+    )
+    args = schema.SchemaArgs()
+    args.command, args.model, args.name = "field-delete", "res.partner", "x_reference"
+    with pytest.raises(ValueError, match="references from views"):
+        schema.build_plan(schema.SchemaClient(*rpc.connection()), args, None)
+    assert ["model", "=", "res.partner"] not in schema.object_list(rpc.calls[-1].args[0])
+    assert not rpc.mutations
+    rpc.assert_complete()
+
+
 def chatter_model(*, enabled: bool = False) -> RpcRecord:
     return {
         "id": 8,
