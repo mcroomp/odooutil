@@ -78,6 +78,18 @@ class RecordPlan(TypedDict):
     primary_attachment: NotRequired[RpcRecord]
 
 
+class RecordDeletePlan(TypedDict):
+    action: Literal["delete"]
+    kind: Literal["record-deletion"]
+    before: list[RpcRecord]
+    rpc_model: str
+    values: RpcRecord
+    requested: RpcRecord
+    columns: list[str]
+    context: RpcRecord
+    side_effect_warning: str
+
+
 class AttachmentSource(TypedDict):
     name: str
     file_size: int
@@ -100,7 +112,7 @@ class AttachmentPlan(TypedDict):
     side_effect_warning: str
 
 
-Plan = ReadPlan | SchemaPlan | RecordPlan | AttachmentPlan
+Plan = ReadPlan | SchemaPlan | RecordPlan | RecordDeletePlan | AttachmentPlan
 
 
 def object_dict(value: object, message: str = "Expected an object") -> RpcRecord:
@@ -1188,6 +1200,141 @@ def record_plan(client: RpcClient, args: SchemaArgs, spec: RpcRecord | None) -> 
     return plan
 
 
+def record_delete_plan(
+    client: SchemaClient, args: SchemaArgs, spec: RpcRecord | None
+) -> RecordDeletePlan:
+    require(
+        re.fullmatch(r"x_[a-z][a-z0-9_]*", args.model) is not None,
+        "Record deletion supports only manual x_ models",
+    )
+    model = client.one("ir.model", [["model", "=", args.model]], MODEL_COLUMNS)
+    require(model is not None and model["state"] == "manual", "Model must be manual")
+    require(
+        1 <= len(args.record_ids) <= 1000
+        and args.record_ids == sorted(set(args.record_ids))
+        and all(type(identifier) is int and identifier > 0 for identifier in args.record_ids),
+        "Deletion requires 1-1000 sorted unique positive record IDs",
+    )
+    require(
+        spec is not None and set(spec) == {"expected"},
+        "Deletion spec requires only expected record snapshots",
+    )
+    if spec is None:
+        raise ValueError("Deletion requires a spec")
+    expected = record_list(spec["expected"])
+    require(
+        all(type(row.get("id")) is int for row in expected)
+        and [row.get("id") for row in expected] == args.record_ids,
+        "Expected snapshots must match the deletion IDs in order",
+    )
+    fields = {
+        name: object_dict(value)
+        for name, value in object_dict(
+            client.call(
+                args.model,
+                "fields_get",
+                [],
+                attributes=["type", "store", "required", "selection", "relation"],
+            )
+        ).items()
+    }
+    require(
+        "write_date" in fields and fields["write_date"]["type"] == "datetime",
+        "Deletion requires native write_date guards",
+    )
+    columns = ["id", *sorted(name for name in fields if name != "id")]
+    records = client.search(
+        args.model, [["id", "in", args.record_ids]], columns, limit=len(args.record_ids) + 1
+    )
+    require(
+        [row["id"] for row in records] == args.record_ids,
+        "Record does not exist or is inaccessible",
+    )
+    for row, snapshot in zip(records, expected, strict=True):
+        require(
+            "write_date" in snapshot
+            and isinstance(snapshot["write_date"], str)
+            and bool(snapshot["write_date"]),
+            "Each expected snapshot requires write_date",
+        )
+        require(
+            set(snapshot) <= fields.keys() | {"id"},
+            "Expected snapshot contains unknown or inaccessible fields",
+        )
+        for name, value in snapshot.items():
+            if name != "id":
+                require(
+                    record_value(fields[name], row[name], reading=True)
+                    == record_value(fields[name], value, reading=True),
+                    f"Expected current value mismatch: {name} (record {row['id']})",
+                )
+    json.dumps(records, allow_nan=False)
+    references = client.search(
+        "ir.model.fields",
+        [
+            "|",
+            ["relation", "=", args.model],
+            ["ttype", "in", ["reference", "many2one_reference"]],
+            ["ttype", "in", ["many2one", "many2many", "reference", "many2one_reference"]],
+        ],
+        ["id", "model", "name", "ttype"],
+        limit=1001,
+    )
+    require(len(references) <= 1000, "Reference metadata exceeds deletion audit limit")
+    for reference in references:
+        owner, name = text(reference["model"]), text(reference["name"])
+        if reference["ttype"] == "many2one_reference":
+            definition = object_dict(object_dict(client.call(owner, "fields_get", [[name]]))[name])
+            selector = text(definition.get("model_field"), "Missing reference model selector")
+            domain: list[object] = [[name, "in", args.record_ids], [selector, "=", args.model]]
+        elif reference["ttype"] == "reference":
+            definition = object_dict(object_dict(client.call(owner, "fields_get", [[name]]))[name])
+            if definition.get("store") is False:
+                continue
+            domain = [
+                [name, "in", [f"{args.model},{identifier}" for identifier in args.record_ids]]
+            ]
+        else:
+            domain = [[name, "in", args.record_ids]]
+        require(
+            not client.search(owner, domain, ["id"], limit=1),
+            f"Deletion blocked by related records: {owner}.{name}",
+        )
+    resources = {
+        "ir.model.data": "model",
+        "ir.attachment": "res_model",
+        "mail.message": "model",
+        "mail.followers": "res_model",
+        "mail.activity": "res_model",
+    }
+    installed = client.search(
+        "ir.model", [["model", "in", list(resources)]], ["id", "model"], limit=6
+    )
+    for resource in installed:
+        owner = text(resource["model"])
+        require(
+            owner in resources
+            and not client.search(
+                owner,
+                [[resources[owner], "=", args.model], ["res_id", "in", args.record_ids]],
+                ["id"],
+                limit=1,
+            ),
+            f"Deletion blocked by linked resources: {owner}",
+        )
+    return {
+        "action": "delete",
+        "kind": "record-deletion",
+        "before": records,
+        "rpc_model": args.model,
+        "values": {},
+        "requested": spec,
+        "columns": columns,
+        "context": mutation_context(client, args),
+        "side_effect_warning": MUTATION_WARNING,
+    }
+
+
 def chatter_snapshot(
     client: RpcClient, args: SchemaArgs, *, record_id: int | None = None
 ) -> dict[str, list[int]]:
@@ -1209,6 +1356,8 @@ logger = logging.getLogger(__name__)
 
 
 def build_plan(client: SchemaClient, args: SchemaArgs, spec: RpcRecord | None) -> Plan:
+    if args.command == "record-delete":
+        return record_delete_plan(client, args, spec)
     if args.command == "attachment-upload":
         require(spec is None, "Attachment upload does not accept a spec")
         return attachment_plan(client, args)
@@ -1517,6 +1666,12 @@ def verify(
         raise ValueError("A read plan cannot be verified as a mutation")
     if plan["kind"] == "attachment":
         return verify_attachment(client, args, plan, result)
+    if plan["kind"] == "record-deletion":
+        after = client.search(
+            args.model, [["id", "in", args.record_ids]], ["id"], limit=len(args.record_ids) + 1
+        )
+        require(not after, "Deletion verification failed; inspect the journal and live state")
+        return None
     values = plan["values"]
     requested = plan["requested"] or {}
     if plan["kind"] == "model":
@@ -1670,6 +1825,11 @@ def verify(
 def apply_plan(client: SchemaClient, args: SchemaArgs, plan: Plan) -> RpcRecord:
     if plan["action"] == "read":
         raise ValueError("A read plan cannot be applied")
+    if plan["kind"] == "record-deletion":
+        require(
+            args.allow_data_loss and args.confirm_db == args.target_db == client.db,
+            "Record deletion requires data-loss acknowledgement and matching database confirmation",
+        )
     journal: RpcRecord = {
         "target_url": args.target_url,
         "target_db": args.target_db,
@@ -1745,7 +1905,9 @@ def apply_plan(client: SchemaClient, args: SchemaArgs, plan: Plan) -> RpcRecord:
             result = client.call(
                 plan["rpc_model"],
                 "unlink" if plan["action"] == "delete" else "write",
-                [[object_dict(plan["before"])["id"]]]
+                [[row["id"] for row in plan["before"]]]
+                if plan["kind"] == "record-deletion"
+                else [[object_dict(plan["before"])["id"]]]
                 if plan["action"] == "delete"
                 else [
                     [row["id"] for row in record_rows if integer(row["id"]) not in unchanged],
@@ -1755,7 +1917,9 @@ def apply_plan(client: SchemaClient, args: SchemaArgs, plan: Plan) -> RpcRecord:
                 else [[object_dict(plan["before"])["id"]], values],
                 **(
                     {"context": plan["context"]}
-                    if plan["kind"] == "record" or plan["kind"] == "records"
+                    if plan["kind"] == "record"
+                    or plan["kind"] == "records"
+                    or plan["kind"] == "record-deletion"
                     else {}
                 ),
             )
@@ -1894,13 +2058,25 @@ def parse_args(argv: Sequence[str] | None = None) -> SchemaArgs:
     batch.add_argument("--apply", action="store_true")
     batch.add_argument("--confirm-db")
     batch.add_argument("--journal", type=Path)
+    deletion = commands.add_parser(
+        "record-delete", help="Delete 1-1000 manual-model records with expected snapshots"
+    )
+    deletion.add_argument("model")
+    deletion.add_argument("record_ids", type=int, nargs="+")
+    deletion.add_argument("--spec", type=Path, required=True)
+    deletion.add_argument("--chatter", choices=("quiet", "normal"), default="quiet")
+    deletion.add_argument("--allow-automation", action="store_true")
+    deletion.add_argument("--allow-data-loss", action="store_true")
+    deletion.add_argument("--apply", action="store_true")
+    deletion.add_argument("--confirm-db")
+    deletion.add_argument("--journal", type=Path)
     args = SchemaArgs()
     parser.parse_args(argv, namespace=args)
     if args.command in {"model-enable-chatter", "record-create"}:
         args.name = args.model
     if args.lang is not None and not args.lang.strip():
         parser.error("--lang must not be empty")
-    if args.command == "record-set-batch":
+    if args.command in {"record-set-batch", "record-delete"}:
         if (
             not 1 <= len(args.record_ids) <= 1000
             or any(record_id <= 0 for record_id in args.record_ids)

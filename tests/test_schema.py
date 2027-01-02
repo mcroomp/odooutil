@@ -28,6 +28,180 @@ def queue_field_preview(rpc: ScriptedRpc, *, existing: bool = False) -> None:
     rpc.queue("ir.model.fields", "search_read", [partner_field()] if existing else [])
 
 
+def deletion_rows() -> list[RpcRecord]:
+    return [
+        {"id": 41, "name": "Example A", "active": False, "write_date": "2025-01-02 03:04:05"},
+        {"id": 42, "name": "Example B", "active": True, "write_date": "2025-01-02 03:04:05"},
+    ]
+
+
+def queue_deletion_preview(
+    rpc: ScriptedRpc,
+    rows: list[RpcRecord],
+    *,
+    relation: bool = False,
+    resource: bool = False,
+    stale: bool = False,
+    stop_after_records: bool = False,
+) -> None:
+    rpc.queue("ir.model", "search_read", [{"id": 3, "state": "manual"}])
+    rpc.queue(
+        "x_example",
+        "fields_get",
+        {
+            "id": {"type": "integer"},
+            "name": {"type": "char"},
+            "active": {"type": "boolean"},
+            "write_date": {"type": "datetime"},
+        },
+    )
+    rpc.queue(
+        "x_example",
+        "search_read",
+        [{**row, "write_date": "2025-01-03 03:04:05"} for row in rows] if stale else rows,
+    )
+    if stale or stop_after_records:
+        return
+    rpc.queue(
+        "ir.model.fields",
+        "search_read",
+        [{"id": 7, "model": "x_owner", "name": "x_item_id", "ttype": "many2one"}]
+        if relation
+        else [],
+    )
+    if relation:
+        rpc.queue("x_owner", "search_read", [{"id": 8}])
+        return
+    rpc.queue(
+        "ir.model",
+        "search_read",
+        [{"id": 9, "model": "ir.attachment"}] if resource else [],
+    )
+    if resource:
+        rpc.queue("ir.attachment", "search_read", [{"id": 10}])
+        return
+    rpc.queue("ir.module.module", "search_read", [])
+
+
+def deletion_arguments(tmp_path: Path, rows: list[RpcRecord]) -> schema.SchemaArgs:
+    args = arguments(tmp_path, apply=True)
+    args.command, args.model = "record-delete", "x_example"
+    args.record_ids = [schema.integer(row["id"]) for row in rows]
+    args.name = ",".join(map(str, args.record_ids))
+    args.allow_data_loss = True
+    args.confirm_db = "example"
+    return args
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_record_deletion_is_previewed_backed_up_and_verified(tmp_path: Path, count: int) -> None:
+    rpc = ScriptedRpc()
+    rows = deletion_rows()[:count]
+    queue_deletion_preview(rpc, rows)
+    queue_deletion_preview(rpc, rows)
+    rpc.queue("x_example", "unlink", True)
+    rpc.queue("x_example", "search_read", [])
+    args = deletion_arguments(tmp_path, rows)
+    client = schema.SchemaClient(*rpc.connection())
+    plan = schema.build_plan(client, args, {"expected": rows})
+    assert not rpc.mutations
+    journal = schema.apply_plan(client, args, plan)
+    assert journal["status"] == "verified"
+    assert schema.object_dict(journal["plan"])["before"] == rows
+    assert len(rpc.mutations) == 1
+    assert rpc.mutations[0].args == [args.record_ids]
+    assert schema.object_dict(rpc.mutations[0].kwargs["context"])["active_test"] is False
+    assert (tmp_path / "journal.json").stat().st_mode & 0o777 == 0o600
+    rpc.assert_complete()
+
+
+@pytest.mark.parametrize("resource", [False, True])
+def test_record_deletion_refuses_references(tmp_path: Path, resource: bool) -> None:
+    rpc = ScriptedRpc()
+    rows = deletion_rows()
+    queue_deletion_preview(rpc, rows, relation=not resource, resource=resource)
+    with pytest.raises(ValueError, match="Deletion blocked"):
+        schema.build_plan(
+            schema.SchemaClient(*rpc.connection()),
+            deletion_arguments(tmp_path, rows),
+            {"expected": rows},
+        )
+    assert not rpc.mutations
+    rpc.assert_complete()
+
+
+def test_record_deletion_rechecks_write_dates_before_unlink(tmp_path: Path) -> None:
+    rpc = ScriptedRpc()
+    rows = deletion_rows()
+    queue_deletion_preview(rpc, rows)
+    queue_deletion_preview(rpc, rows, stale=True)
+    args = deletion_arguments(tmp_path, rows)
+    client = schema.SchemaClient(*rpc.connection())
+    plan = schema.build_plan(client, args, {"expected": rows})
+    with pytest.raises(ValueError, match="Expected current value mismatch"):
+        schema.apply_plan(client, args, plan)
+    assert not rpc.mutations
+    assert json.loads((tmp_path / "journal.json").read_text())["status"] == "requires_review"
+    rpc.assert_complete()
+
+
+def test_record_deletion_failed_readback_retains_journal(tmp_path: Path) -> None:
+    rpc = ScriptedRpc()
+    rows = deletion_rows()
+    queue_deletion_preview(rpc, rows)
+    queue_deletion_preview(rpc, rows)
+    rpc.queue("x_example", "unlink", True)
+    rpc.queue("x_example", "search_read", rows)
+    args = deletion_arguments(tmp_path, rows)
+    client = schema.SchemaClient(*rpc.connection())
+    plan = schema.build_plan(client, args, {"expected": rows})
+    with pytest.raises(ValueError, match="Deletion verification failed"):
+        schema.apply_plan(client, args, plan)
+    assert len(rpc.mutations) == 1
+    assert json.loads((tmp_path / "journal.json").read_text())["status"] == "requires_review"
+    rpc.assert_complete()
+
+
+@pytest.mark.parametrize("wrong_database", [False, True])
+def test_record_deletion_api_requires_explicit_data_loss_consent(
+    tmp_path: Path, wrong_database: bool
+) -> None:
+    rpc = ScriptedRpc()
+    rows = deletion_rows()
+    queue_deletion_preview(rpc, rows)
+    args = deletion_arguments(tmp_path, rows)
+    client = schema.SchemaClient(*rpc.connection())
+    plan = schema.build_plan(client, args, {"expected": rows})
+    if wrong_database:
+        args.confirm_db = "different"
+    else:
+        args.allow_data_loss = False
+    with pytest.raises(ValueError, match="data-loss acknowledgement"):
+        schema.apply_plan(client, args, plan)
+    assert not (tmp_path / "journal.json").exists()
+    assert not rpc.mutations
+    rpc.assert_complete()
+
+
+def test_record_deletion_requires_explicit_write_date_snapshot(tmp_path: Path) -> None:
+    rpc = ScriptedRpc()
+    rows = deletion_rows()
+    queue_deletion_preview(rpc, rows, stop_after_records=True)
+    with pytest.raises(ValueError, match="requires write_date"):
+        schema.build_plan(
+            schema.SchemaClient(*rpc.connection()),
+            deletion_arguments(tmp_path, rows),
+            {
+                "expected": [
+                    {key: value for key, value in row.items() if key != "write_date"}
+                    for row in rows
+                ]
+            },
+        )
+    assert not rpc.mutations
+    rpc.assert_complete()
+
+
 def test_preview_is_read_only() -> None:
     rpc = ScriptedRpc()
     queue_field_preview(rpc)
